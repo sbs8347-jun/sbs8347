@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>오늘의 날씨</title>
+<style>
+  :root { --bg:#eef4fb; --card:#fff; --text:#1c2733; --sub:#5d6b7a; --accent:#2f7de1; --line:#e1e8f0; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1722; --card:#18222f; --text:#e8eef5; --sub:#9aa8b8; --accent:#5aa2ff; --line:#263445; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; }
+  main { max-width:480px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:18px; margin:0 0 16px; font-weight:600; }
+  .card { background:var(--card); border-radius:16px; padding:20px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  .hero { text-align:center; }
+  .icon { font-size:64px; line-height:1; }
+  .temp { font-size:56px; font-weight:700; margin:6px 0 0; }
+  .desc { color:var(--sub); margin:4px 0 12px; }
+  .row { display:flex; justify-content:space-between; gap:8px; }
+  .stat { flex:1; text-align:center; }
+  .stat b { display:block; font-size:18px; }
+  .stat span { font-size:12px; color:var(--sub); }
+  .tip { font-size:15px; line-height:1.6; }
+  select, button { font:inherit; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--text); }
+  button { cursor:pointer; background:var(--accent); color:#fff; border:0; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .controls { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+  .controls select { flex:1; min-width:140px; }
+  .hours { display:flex; gap:10px; overflow-x:auto; padding-bottom:4px; }
+  .hour { min-width:54px; text-align:center; font-size:13px; }
+  .hour div:nth-child(2){ font-size:22px; margin:2px 0; }
+  .note { font-size:12px; color:var(--sub); line-height:1.5; }
+  .err { color:#d33; }
+</style>
+</head>
+<body>
+<main>
+  <h1>☀️ 오늘의 날씨 <span id="date" class="note"></span></h1>
+
+  <div class="controls">
+    <select id="city" aria-label="도시 선택"></select>
+    <button id="geo" class="ghost" type="button">📍 내 위치</button>
+  </div>
+
+  <div class="card hero" id="hero">불러오는 중…</div>
+  <div class="card"><div class="row" id="stats"></div></div>
+  <div class="card tip" id="tip"></div>
+  <div class="card"><div class="hours" id="hours"></div></div>
+
+  <div class="card">
+    <div class="controls" style="margin-bottom:8px">
+      <button id="ics" type="button">⏰ 매일 7:30 캘린더 알림 받기</button>
+      <button id="notif" class="ghost" type="button">🔔 이 탭 알림</button>
+    </div>
+    <div class="note">
+      • 캘린더 알림: 매일 오전 7:30에 이 페이지 링크와 함께 울리는 반복 일정(.ics)을 내려받습니다. 폰/PC가 꺼져 있어도 동작합니다.<br>
+      • 이 탭 알림: 탭을 열어 둔 상태에서 7:30이 되면 브라우저 알림으로 오늘 날씨를 알려줍니다.
+    </div>
+  </div>
+  <div class="note">데이터: Open-Meteo (API 키 불필요)</div>
+</main>
+
+<script>
+const CITIES = {
+  "서울":[37.5665,126.9780], "부산":[35.1796,129.0756], "대구":[35.8714,128.6014],
+  "인천":[37.4563,126.7052], "광주":[35.1595,126.8526], "대전":[36.3504,127.3845],
+  "울산":[35.5384,129.3114], "제주":[33.4996,126.5312]
+};
+const WMO = {
+  0:["☀️","맑음"],1:["🌤️","대체로 맑음"],2:["⛅","구름 조금"],3:["☁️","흐림"],
+  45:["🌫️","안개"],48:["🌫️","안개"],51:["🌦️","약한 이슬비"],53:["🌦️","이슬비"],55:["🌧️","강한 이슬비"],
+  61:["🌧️","약한 비"],63:["🌧️","비"],65:["🌧️","강한 비"],71:["🌨️","약한 눈"],73:["🌨️","눈"],75:["❄️","강한 눈"],
+  80:["🌦️","소나기"],81:["🌧️","소나기"],82:["⛈️","강한 소나기"],95:["⛈️","뇌우"],96:["⛈️","우박 동반 뇌우"],99:["⛈️","우박 동반 뇌우"]
+};
+const $ = id => document.getElementById(id);
+const citySel = $("city");
+let current = null; // {name, lat, lon}
+let lastSummary = "";
+
+Object.keys(CITIES).forEach(n => citySel.add(new Option(n, n)));
+const saved = (()=>{ try { return JSON.parse(localStorage.getItem("loc")); } catch { return null; } })();
+current = saved || { name:"서울", lat:CITIES["서울"][0], lon:CITIES["서울"][1] };
+if (CITIES[current.name]) citySel.value = current.name; else citySel.add(new Option(current.name, current.name), 0), citySel.value = current.name;
+
+citySel.onchange = () => {
+  const [lat,lon] = CITIES[citySel.value] || [current.lat,current.lon];
+  setLoc({ name:citySel.value, lat, lon });
+};
+$("geo").onclick = () => {
+  if (!navigator.geolocation) return alert("이 브라우저는 위치 기능을 지원하지 않아요.");
+  navigator.geolocation.getCurrentPosition(
+    p => { setLoc({ name:"내 위치", lat:p.coords.latitude, lon:p.coords.longitude }); },
+    () => alert("위치 권한이 거부되었어요. 도시를 직접 선택해 주세요.")
+  );
+};
+function setLoc(l) {
+  current = l;
+  try { localStorage.setItem("loc", JSON.stringify(l)); } catch {}
+  if (![...citySel.options].some(o => o.value === l.name)) citySel.add(new Option(l.name, l.name), 0);
+  citySel.value = l.name;
+  load();
+}
+
+function tipFor(code, tmax, tmin, pop, wind) {
+  const t = [];
+  if (pop >= 60 || [51,53,55,61,63,65,80,81,82,95,96,99].includes(code)) t.push("☔ 우산을 챙기세요.");
+  else if (pop >= 30) t.push("🌂 비 올 가능성이 있어요. 접이식 우산 추천.");
+  if ([71,73,75].includes(code)) t.push("🧤 눈이 와요. 미끄럼 주의!");
+  if (tmin <= 0) t.push("🧥 영하권이에요. 두꺼운 외투와 목도리가 필요해요.");
+  else if (tmin <= 10) t.push("🧥 아침저녁으로 쌀쌀해요. 겉옷을 챙기세요.");
+  else if (tmax >= 30) t.push("🥵 무더워요. 물을 자주 마시고 얇게 입으세요.");
+  else if (tmax - tmin >= 10) t.push("🌗 일교차가 커요. 겹쳐 입기 좋아요.");
+  if (wind >= 10) t.push("💨 바람이 강해요.");
+  if (!t.length) t.push("😊 무난한 날씨예요. 좋은 하루 보내세요!");
+  return t.join("<br>");
+}
+
+async function load() {
+  $("hero").textContent = "불러오는 중…";
+  const { lat, lon, name } = current;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}`
+    + `&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m`
+    + `&hourly=temperature_2m,weather_code,precipitation_probability`
+    + `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max`
+    + `&timezone=auto&wind_speed_unit=ms&forecast_days=1`;
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    const c = d.current, day = d.daily;
+    const [ic, txt] = WMO[c.weather_code] || ["🌡️","알 수 없음"];
+    const tmax = Math.round(day.temperature_2m_max[0]), tmin = Math.round(day.temperature_2m_min[0]);
+    const pop = day.precipitation_probability_max[0] ?? 0;
+    $("hero").innerHTML = `<div class="note">${name}</div><div class="icon">${ic}</div>`
+      + `<div class="temp">${Math.round(c.temperature_2m)}°</div><div class="desc">${txt} · 체감 ${Math.round(c.apparent_temperature)}°</div>`;
+    $("stats").innerHTML =
+      `<div class="stat"><b>${tmax}° / ${tmin}°</b><span>최고 / 최저</span></div>`
+      + `<div class="stat"><b>${pop}%</b><span>강수확률</span></div>`
+      + `<div class="stat"><b>${c.relative_humidity_2m}%</b><span>습도</span></div>`
+      + `<div class="stat"><b>${c.wind_speed_10m} m/s</b><span>바람</span></div>`;
+    $("tip").innerHTML = tipFor(day.weather_code[0], tmax, tmin, pop, c.wind_speed_10m);
+    // 현재 시각 이후 시간별
+    const now = new Date(c.time).getTime();
+    $("hours").innerHTML = d.hourly.time.map((t,i)=>({t,i}))
+      .filter(o => new Date(o.t).getTime() >= now - 3600e3 && o.i % 2 === 0).slice(0,10)
+      .map(o => `<div class="hour"><div>${new Date(o.t).getHours()}시</div><div>${(WMO[d.hourly.weather_code[o.i]]||["🌡️"])[0]}</div>`
+        + `<div>${Math.round(d.hourly.temperature_2m[o.i])}°</div><div class="note">${d.hourly.precipitation_probability[o.i]}%</div></div>`).join("");
+    $("date").textContent = new Date().toLocaleDateString("ko-KR",{month:"long",day:"numeric",weekday:"short"});
+    lastSummary = `${name} ${txt}, 현재 ${Math.round(c.temperature_2m)}° (최고 ${tmax}° / 최저 ${tmin}°), 강수확률 ${pop}%`;
+  } catch (e) {
+    $("hero").innerHTML = `<span class="err">날씨를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.</span>`;
+  }
+}
+
+/* 캘린더(.ics) 매일 07:30 반복 알림 */
+$("ics").onclick = () => {
+  const pad = n => String(n).padStart(2,"0");
+  const d = new Date();
+  const ymd = `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}`;
+  const link = location.href.startsWith("http") ? location.href.split("#")[0] : "";
+  const ics = [
+    "BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//today-weather//KO","CALSCALE:GREGORIAN",
+    "BEGIN:VEVENT",
+    `UID:today-weather-${ymd}@local`,
+    `DTSTAMP:${ymd}T000000Z`,
+    `DTSTART;TZID=Asia/Seoul:${ymd}T073000`,
+    `DTEND;TZID=Asia/Seoul:${ymd}T074000`,
+    "RRULE:FREQ=DAILY",
+    "SUMMARY:오늘의 날씨 확인",
+    `DESCRIPTION:오늘의 날씨 보기 ${link}`,
+    link ? `URL:${link}` : "",
+    "BEGIN:VALARM","TRIGGER:PT0S","ACTION:DISPLAY","DESCRIPTION:오늘의 날씨 확인","END:VALARM",
+    "END:VEVENT","END:VCALENDAR"
+  ].filter(Boolean).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([ics], {type:"text/calendar"}));
+  a.download = "today-weather-0730.ics";
+  a.click();
+};
+
+/* 탭이 열려 있을 때 7:30 브라우저 알림 */
+$("notif").onclick = async () => {
+  if (!("Notification" in window)) return alert("이 브라우저는 알림을 지원하지 않아요.");
+  const p = await Notification.requestPermission();
+  if (p === "granted") { try { localStorage.setItem("notif","1"); } catch {} alert("이 탭이 열려 있으면 매일 7:30에 알려드릴게요."); }
+};
+setInterval(() => {
+  const n = new Date();
+  let on = false, last = null;
+  try { on = localStorage.getItem("notif") === "1"; last = localStorage.getItem("lastNotif"); } catch {}
+  const key = n.toDateString();
+  if (on && n.getHours() === 7 && n.getMinutes() === 30 && last !== key && Notification.permission === "granted") {
+    load().then(() => new Notification("오늘의 날씨", { body: lastSummary }));
+    try { localStorage.setItem("lastNotif", key); } catch {}
+  }
+}, 20000);
+
+load();
+setInterval(load, 30 * 60 * 1000);
+</script>
+</body>
+</html>
